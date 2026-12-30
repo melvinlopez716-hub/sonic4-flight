@@ -1,0 +1,67 @@
+name: Build Super Sonic Flight APK
+on:
+  workflow_dispatch:
+    inputs:
+      pkg_url:
+        description: 'Direct download URL of your private .pkg release asset'
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang lld python3 curl unzip openjdk-21-jdk
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Android SDK & NDK 28
+        uses: android-actions/setup-android@v3
+      - run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+
+      - name: Fetch SDL2 2.32.8 & glslang
+        run: |
+          mkdir -p /tmp/deps
+          curl -L "https://github.com/libsdl-org/SDL/releases/download/release-2.32.8/SDL2-2.32.8.tar.gz" | tar -xz -C /tmp/deps
+          git clone "https://github.com/KhronosGroup/glslang.git" /tmp/deps/glslang
+          git -C /tmp/deps/glslang checkout 291d839
+
+      - name: Download PKG & restore RAP
+        env:
+          RAP_B64: ${{ secrets.SONIC4_RAP_B64 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/game /tmp/work
+          curl -L -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "${{ github.event.inputs.pkg_url }}" -o /tmp/game/Sonic4.pkg
+          echo "$RAP_B64" | base64 -d > /tmp/game/Sonic4.rap
+
+      - name: Decrypt EBOOT & Generate AOT Sources
+        run: |
+          cd prep
+          cargo run --release --bin sonic4-prep -- eboot --pkg /tmp/game/Sonic4.pkg --rap /tmp/game/Sonic4.rap --out /tmp/work/EBOOT.elf
+          cd ..
+          python3 runtime/ps3-native/prepare.py /tmp/work/EBOOT.elf /tmp/work/aot_boot runtime/windows/sonic4/boot_selection.json
+          python3 runtime/ps3-native/spu_lift.py /tmp/work/EBOOT.elf /tmp/work/aot_spu
+
+      - name: Build Android ARM64 APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          SDL2_SRC: /tmp/deps/SDL2-2.32.8
+          GLSLANG_SRC: /tmp/deps/glslang
+          AOT_BOOT: /tmp/work/aot_boot
+          AOT_SPU: /tmp/work/aot_spu
+        run: |
+          chmod +x scripts/build-android.sh
+          ./scripts/build-android.sh
+
+      - name: Upload Super Sonic Flight APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sonic4-SuperFlight-ARM64
+          path: "**/*.apk"

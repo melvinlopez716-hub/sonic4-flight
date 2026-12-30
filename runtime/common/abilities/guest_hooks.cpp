@@ -130,7 +130,8 @@ bool g_ready;       /* the tables are in place */
 /* ---- what is going on ---------------------------------------------------- */
 struct {
     bool drop_held;         /* the command on the previous step                    */
-    bool drop_armed;        /* it has been held since a press nobody used          */
+    bool drop_armed;
+    bool super_flying = false;        /* it has been held since a press nobody used          */
     bool drop_in_air;       /* that press was made off the ground                  */
     int  drop_steps;        /* held in the air so far; 0 is not charging           */
     int  peel_steps;        /* preparation so far                                  */
@@ -323,6 +324,61 @@ void peel_out_step(guest_call& call, player p, bool on, uint16_t held)
 /* With the Drop Dash one of its two buttons is Square, so Square no longer turns
  * him into Super Sonic (Triangle does), and in the air each button gets the
  * action that was chosen for it. */
+void super_flight_pre(player p)
+{
+    /* Test unlock: grant all 7 Chaos Emeralds and 50 rings if below 50 */
+    vm_write32(0x003C5688, (vm_read32(0x003C5688) & ~0x80u) | 0x20u);
+    if (vm_read16(p.at + 0x176A) < 50)
+        vm_write16(p.at + 0x176A, 50);
+
+    if (!p.super() || p.on_ground() || !p.can_use_abilities() || p.u32(P_GIMMICK) != 0) {
+        g_now.super_flying = false;
+        return;
+    }
+
+    const uint16_t push = p.u16(P_KEY_PUSH);
+    if (push & KEY_JUMP) {
+        g_now.super_flying = !g_now.super_flying;
+        if (g_now.super_flying) {
+            p.set_u16(P_KEY_PUSH, push & ~KEY_JUMP);
+        }
+    }
+}
+
+void super_flight_post(player p)
+{
+    if (!g_now.super_flying) return;
+    if (!p.super() || p.on_ground() || !p.can_use_abilities() || p.u32(P_GIMMICK) != 0) {
+        g_now.super_flying = false;
+        return;
+    }
+
+    const uint16_t held = p.u16(P_KEY_HELD);
+    const float speed = 9.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+
+    if (held & KEY_LEFT) {
+        vx = -speed;
+        vm_write32(p.at + 0x3C, (vm_read32(p.at + 0x3C) & ~1u) | 1u);
+    } else if (held & KEY_RIGHT) {
+        vx = speed;
+        vm_write32(p.at + 0x3C, vm_read32(p.at + 0x3C) & ~1u);
+    }
+
+    if (held & KEY_UP) vy = -speed;
+    else if (held & KEY_DOWN) vy = speed;
+
+    const uint32_t vx_off = (vm_read32(p.at + 0x38) & 1u) ? 0xE0u : 0xB0u;
+    vm_write32(p.at + vx_off, (uint32_t)(int32_t)(vx * 4096.0f));
+    vm_write32(p.at + 0xB4, (uint32_t)(int32_t)(vy * 4096.0f));
+
+    /* Keep Super Sonic in his horizontal dash/run animation instead of ball curl */
+    if (p.seq() == SEQ_JUMP || p.seq() == SEQ_ROLL || p.seq() == 0) {
+        vm_write32(p.at + P_SEQ, 22);
+    }
+}
+
 void assign_buttons(player p, uint16_t drop_button)
 {
     const uint16_t push = p.u16(P_KEY_PUSH);
@@ -350,6 +406,7 @@ void abilities_step(ppu_context* ctx, player p)
     }
     if (!drop) g_now.drop_armed = false;
     g_now.drop_held = drop;
+    super_flight_pre(p);
     if (button) assign_buttons(p, button);
     drop_dash_step(call, p, drop);
     peel_out_step(call, p, (on & SONIC4_ABILITY_PEEL_OUT) != 0, held);
@@ -396,6 +453,7 @@ SONIC4_UW_HOOK(0009D3BC)
     const bool first = g_ready && vm_read8(p.at + P_PLAYER_ID) == 0;
     if (first) abilities_step(ctx, p);
     finish(original, ctx);
+    if (first) super_flight_post(p);
     /* The game sets the rate of every animation in this function. */
     if (first && g_now.rate != 0.0f && (g_now.drop_steps || p.seq() == SEQ_PEEL_PREPARE)) set_rate(p, g_now.rate);
 }
